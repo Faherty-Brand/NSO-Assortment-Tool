@@ -860,6 +860,13 @@
       m = /^(\d{1,2})\/(\d{1,2})\/\d{2,4}$/.exec(s); if (m) return (+m[1])+'/'+(+m[2]);
       return s;
     };
+    // ---- Open date + original plan date (single source of truth = proFormaData, edited in Step 1 or the Checklist) ----
+    // Setting/moving the open date locks the previous date in as the ORIGINAL the first time (never overwritten after that).
+    const nsoWithOpenDate = (pf, iso) => { const p = pf || {}; return { ...p, newStoreOpenDate: iso, newStoreOpenDateOrig: p.newStoreOpenDateOrig || p.newStoreOpenDate || iso || '' }; };
+    // days from original → current: + = slipped later, − = pulled earlier, null = can't compute
+    const nsoDayDiff = (a, b) => { if (!a || !b) return null; const x = new Date(String(a).slice(0,10)+'T00:00:00Z'), y = new Date(String(b).slice(0,10)+'T00:00:00Z'); if (isNaN(x) || isNaN(y)) return null; return Math.round((y - x) / 864e5); };
+    const fmtISO = (v) => { const m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(String(v||'')); return m ? (+m[2])+'/'+(+m[3])+'/'+m[1] : String(v||''); };
+    const nsoVarLabel = (n) => n === null ? '' : n === 0 ? 'On original plan' : n > 0 ? ('+' + n + ' day' + (n === 1 ? '' : 's') + ' slip') : (Math.abs(n) + ' day' + (n === -1 ? '' : 's') + ' earlier');
     // size ordering axis for the runs-small/large shift: waist for pants (32WX30L→32), the number for numeric scales, else alpha order
     const NSO_ALPHA = ['XXS','XS','S','M','L','XL','XXL','XXXL'];
     const nsoSizeRank = (label) => {
@@ -1076,6 +1083,8 @@
             const defaultSimStore = String(parsed.compStoreName || '').trim();
             // Merge parsed data into existing proFormaData — preserve checklist, dates, divMix, linesheet, etc.
             const mergedProForma = { ...data.proFormaData, ...parsed };
+            // keep the original plan date: first open date ever seen wins, a re-upload with a new date is a slip, not a new baseline
+            mergedProForma.newStoreOpenDateOrig = (data.proFormaData && (data.proFormaData.newStoreOpenDateOrig || data.proFormaData.newStoreOpenDate)) || parsed.newStoreOpenDate || '';
             // Preserve these fields if they already exist (parser returns empty values for them)
             if (data.proFormaData.divMix && Object.keys(data.proFormaData.divMix).length > 0) mergedProForma.divMix = data.proFormaData.divMix;
             if (data.proFormaData.customDateRows) mergedProForma.customDateRows = data.proFormaData.customDateRows;
@@ -1097,7 +1106,7 @@
       const handleFieldChange = (field, value) => {
         onDataChange({
           ...data,
-          proFormaData: { ...data.proFormaData, [field]: value },
+          proFormaData: field === 'newStoreOpenDate' ? nsoWithOpenDate(data.proFormaData, value) : { ...data.proFormaData, [field]: value },
         });
       };
 
@@ -1183,6 +1192,15 @@
                     <label className="block text-xs font-semibold text-gray-600">Open Date</label>
                     <input type="date" value={data.proFormaData.newStoreOpenDate} onChange={(e) => handleFieldChange('newStoreOpenDate', e.target.value)} className="w-full px-2 py-1.5 border border-gray-300 rounded text-xs" />
                   </div>
+                  {(() => { const pf = data.proFormaData || {}; const cur = pf.newStoreOpenDate || '', orig = pf.newStoreOpenDateOrig || ''; const v = nsoDayDiff(orig, cur);
+                    return (<div>
+                      <label className="block text-xs font-semibold text-gray-600">Original Open Date
+                        {cur && !orig && <button onClick={() => onDataChange({ ...data, proFormaData: { ...pf, newStoreOpenDateOrig: cur } })} className="ml-2 text-[10px] font-normal text-[#1C3554] underline">lock current as original</button>}
+                        {cur && orig && orig !== cur && <button onClick={() => { if (window.confirm('Reset the original plan date to the current open date? The variance goes back to 0.')) onDataChange({ ...data, proFormaData: { ...pf, newStoreOpenDateOrig: cur } }); }} className="ml-2 text-[10px] font-normal text-[#1C3554] underline">reset to current</button>}
+                      </label>
+                      <input type="date" value={orig} onChange={(e) => handleFieldChange('newStoreOpenDateOrig', e.target.value)} className="w-full px-2 py-1.5 border border-gray-300 rounded text-xs" />
+                      {v !== null && <div className={'mt-1 inline-block rounded px-2 py-0.5 text-[11px] font-semibold ' + (v === 0 ? 'bg-emerald-50 text-emerald-700' : v > 0 ? 'bg-amber-50 text-amber-800' : 'bg-sky-50 text-sky-800')}>{nsoVarLabel(v)}</div>}
+                    </div>); })()}
                   <div>
                     <label className="block text-xs font-semibold text-gray-600">Region</label>
                     <input type="text" value={data.proFormaData.newStoreRegion} onChange={(e) => handleFieldChange('newStoreRegion', e.target.value)} className="w-full px-2 py-1.5 border border-gray-300 rounded text-xs" />
@@ -3277,8 +3295,10 @@
       }
       const [target, setTarget] = useState((S.targetOverride && S.target != null) ? S.target : (densityTarget > 0 ? densityTarget : (S.target != null ? S.target : 6000)));
       const [allocDate, setAllocDate] = useState(S.allocDate || '');
-      const [openDate, setOpenDate] = useState(S.openDate || '');
-      const [openDateOrig, setOpenDateOrig] = useState(S.openDateOrig || '');  // baseline open date — captured once, stays fixed as openDate shifts
+      // Open date + original plan date are owned by Step 1 / the Checklist (proFormaData); this tab only reads them.
+      // Falls back to the value previously saved on this tab so older stores don't lose their date.
+      const openDate = (data.proFormaData && data.proFormaData.newStoreOpenDate) || S.openDate || '';
+      const openDateOrig = (data.proFormaData && data.proFormaData.newStoreOpenDateOrig) || '';
       const [weights, setWeights] = useState(S.weights || {});
       const [cap, setCap] = useState(!!S.cap);
       const [sizeBias, setSizeBias] = useState(S.sizeBias || {}); // {Mens:'small'|'neutral'|'large', ...}
@@ -3301,10 +3321,8 @@
       const [compact, setCompact] = useState(false);     // compact density for the size-level table
 
       const persist = (patch) => onDataChange({ ...data, ...patch });
-      const saveSettings = (next) => persist({ allocSettings: { target, allocDate, openDate, openDateOrig, weights, cap, sizeBias, targetOverride: (data.allocSettings && data.allocSettings.targetOverride) || false, ...next } });
-      // days the opening has slid vs the original plan: + = later (slip), − = earlier (pulled in), null = can't compute
-      const dayDiff = (a, b) => { if (!a || !b) return null; const x = new Date(a+'T00:00:00Z'), y = new Date(b+'T00:00:00Z'); if (isNaN(x) || isNaN(y)) return null; return Math.round((y - x) / 864e5); };
-      const openVar = dayDiff(openDateOrig, openDate);
+      const saveSettings = (next) => persist({ allocSettings: { target, allocDate, openDate, weights, cap, sizeBias, targetOverride: (data.allocSettings && data.allocSettings.targetOverride) || false, ...next } });
+      const openVar = nsoDayDiff(openDateOrig, openDate);   // days vs the original plan (+ = slip)
       const saveOverrides = (next) => persist({ allocOverrides: { depthAlt, scaleOverride, forceSend, skuNotes, removeSkus, ...next } });
       const biasToShift = (b) => b==='small' ? -0.5 : b==='large' ? 0.5 : 0;
       const saveCurve = (nextOverrides) => persist({ curveOverrides: nextOverrides });
@@ -3856,20 +3874,12 @@
             <div><label className="block text-xs font-semibold text-gray-500 mb-1">Alloc Date</label>
               <input type="date" value={allocDate} onChange={e=>{setAllocDate(e.target.value); saveSettings({allocDate:e.target.value});}} className="w-full border rounded px-2 py-1 text-sm" /></div>
             <div><label className="block text-xs font-semibold text-gray-500 mb-1">Store Open Date <span className="font-normal text-gray-400">(current)</span></label>
-              <input type="date" value={openDate} onChange={e=>{ const v=e.target.value;
-                // first time the date is set or moved, lock the prior date (or this one) in as the original plan
-                const orig = openDateOrig || openDate || v;
-                setOpenDate(v); if(!openDateOrig && orig){ setOpenDateOrig(orig); }
-                saveSettings({openDate:v, openDateOrig:orig}); }} className="w-full border rounded px-2 py-1 text-sm" /></div>
-            <div><label className="block text-xs font-semibold text-gray-500 mb-1">Original Open Date
-                {openDate && openDateOrig !== openDate && <button onClick={()=>{ if(window.confirm('Reset the original plan date to the current open date? The variance will go back to 0.')){ setOpenDateOrig(openDate); saveSettings({openDateOrig:openDate}); } }} className="ml-2 text-[10px] font-normal text-[#1C3554] underline" title="Make the current open date the new baseline">reset to current</button>}
-                {openDate && !openDateOrig && <button onClick={()=>{ setOpenDateOrig(openDate); saveSettings({openDateOrig:openDate}); }} className="ml-2 text-[10px] font-normal text-[#1C3554] underline">lock current as original</button>}
-              </label>
-              <input type="date" value={openDateOrig} onChange={e=>{ setOpenDateOrig(e.target.value); saveSettings({openDateOrig:e.target.value}); }} className="w-full border rounded px-2 py-1 text-sm" />
+              <div className="w-full border border-gray-200 bg-gray-50 rounded px-2 py-1 text-sm text-gray-700 min-h-[30px]" title="Edit this in Step 1 (Store Setup) or The Checklist">{openDate ? fmtISO(openDate) : <span className="text-gray-400">not set</span>}</div></div>
+            <div><label className="block text-xs font-semibold text-gray-500 mb-1">Original Open Date</label>
+              <div className="w-full border border-gray-200 bg-gray-50 rounded px-2 py-1 text-sm text-gray-700 min-h-[30px]" title="Set in Step 1 (Store Setup)">{openDateOrig ? fmtISO(openDateOrig) : <span className="text-gray-400">not set</span>}</div>
               {openVar !== null && (
-                <div className={'mt-1 inline-block rounded px-2 py-0.5 text-[11px] font-semibold '+(openVar===0?'bg-emerald-50 text-emerald-700':openVar>0?'bg-amber-50 text-amber-800':'bg-sky-50 text-sky-800')}>
-                  {openVar===0 ? 'On original plan' : openVar>0 ? ('+'+openVar+' day'+(openVar===1?'':'s')+' slip') : (Math.abs(openVar)+' day'+(openVar===-1?'':'s')+' earlier')}
-                </div>)}
+                <div className={'mt-1 inline-block rounded px-2 py-0.5 text-[11px] font-semibold '+(openVar===0?'bg-emerald-50 text-emerald-700':openVar>0?'bg-amber-50 text-amber-800':'bg-sky-50 text-sky-800')}>{nsoVarLabel(openVar)}</div>)}
+              <div className="text-[10px] text-gray-400 mt-1">Edit open dates in Step 1 or The Checklist</div>
             </div>
             <div className="flex items-center gap-2">
               <button onClick={()=>{const n=!cap; setCap(n); saveSettings({cap:n});}} className={'relative inline-flex h-6 w-11 items-center rounded-full transition '+(cap?'bg-[#C9B99A]':'bg-gray-300')}>
@@ -4145,7 +4155,7 @@
 
           <div className="flex justify-between border-t pt-4">
             <button onClick={()=>onPrev(4)} className="px-6 py-2 bg-gray-400 text-white rounded-md font-semibold hover:bg-gray-500">Previous</button>
-            <button onClick={()=>{ onDataChange({ ...data, allocSettings:{target,allocDate,openDate,openDateOrig,weights,cap,sizeBias,targetOverride:(data.allocSettings&&data.allocSettings.targetOverride)||false}, allocOverrides:{depthAlt,scaleOverride,forceSend,skuNotes,removeSkus}, idealAllocation: eng.idealMap, allocationComplete:true }); onNext(6); }} className="px-6 py-2 bg-blue-600 text-white rounded-md font-semibold hover:bg-blue-700">Next: Depth Review</button>
+            <button onClick={()=>{ onDataChange({ ...data, allocSettings:{target,allocDate,openDate,weights,cap,sizeBias,targetOverride:(data.allocSettings&&data.allocSettings.targetOverride)||false}, allocOverrides:{depthAlt,scaleOverride,forceSend,skuNotes,removeSkus}, idealAllocation: eng.idealMap, allocationComplete:true }); onNext(6); }} className="px-6 py-2 bg-blue-600 text-white rounded-md font-semibold hover:bg-blue-700">Next: Depth Review</button>
           </div>
           {renderPop()}
         </div>
@@ -4678,7 +4688,8 @@
         { id: 'dcDeparture', label: 'DC Departure', calcDate: dcDeparture, hint: 'Merch Delivery - ' + transitDays + ' days (transit)' },
         { id: 'linesheetFinal', label: 'Linesheet Creation - FINAL', calcDate: linesheetFinal, hint: 'Merch Delivery - 10 days' },
         { id: 'merchDelivery', label: 'Merch Delivery Date', calcDate: merchDefault, hint: 'Opening - 4 days', highlight: true },
-        { id: 'openingDate', label: 'Opening Date', calcDate: openDate, hint: '', highlight: true },
+        { id: 'openingDate', label: 'Opening Date', calcDate: openDate, highlight: true,
+          hint: (() => { const o = proFormaData.newStoreOpenDateOrig || '', c = proFormaData.newStoreOpenDate || ''; const v = nsoDayDiff(o, c); if (v === null) return ''; const op = parseDate(o); return 'Original ' + (op ? (op.getMonth()+1)+'/'+op.getDate()+'/'+op.getFullYear() : o) + ' · ' + nsoVarLabel(v); })() },
         { id: 'openingWeek', label: 'Opening Week', textValue: getWeekNum(openDate), hint: '', readonly: true },
         { id: 'openingQtr', label: 'Opening Quarter', textValue: getFiscalQtr(openDate), hint: '', readonly: true },
         { id: 'openingAsstQtr', label: 'Opening Asst Qtr', textValue: getAsstSeason(openDate), hint: '', readonly: true },
@@ -4751,7 +4762,7 @@
         } else if (row.id === 'openingDate') {
           const parsed = parseDate(value);
           const iso = parsed ? (parsed.getFullYear()+'-'+String(parsed.getMonth()+1).padStart(2,'0')+'-'+String(parsed.getDate()).padStart(2,'0')) : value;
-          onDataChange({ ...data, proFormaData: { ...data.proFormaData, newStoreOpenDate: iso } });
+          onDataChange({ ...data, proFormaData: nsoWithOpenDate(data.proFormaData, iso) });
         } else {
           onDataChange({ ...data, proFormaData: { ...data.proFormaData, dateOverrides: { ...(data.proFormaData.dateOverrides||{}), [row.id]: value } } });
         }
