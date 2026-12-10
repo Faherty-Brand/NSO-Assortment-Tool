@@ -3278,6 +3278,7 @@
       const [target, setTarget] = useState((S.targetOverride && S.target != null) ? S.target : (densityTarget > 0 ? densityTarget : (S.target != null ? S.target : 6000)));
       const [allocDate, setAllocDate] = useState(S.allocDate || '');
       const [openDate, setOpenDate] = useState(S.openDate || '');
+      const [openDateOrig, setOpenDateOrig] = useState(S.openDateOrig || '');  // baseline open date — captured once, stays fixed as openDate shifts
       const [weights, setWeights] = useState(S.weights || {});
       const [cap, setCap] = useState(!!S.cap);
       const [sizeBias, setSizeBias] = useState(S.sizeBias || {}); // {Mens:'small'|'neutral'|'large', ...}
@@ -3300,7 +3301,10 @@
       const [compact, setCompact] = useState(false);     // compact density for the size-level table
 
       const persist = (patch) => onDataChange({ ...data, ...patch });
-      const saveSettings = (next) => persist({ allocSettings: { target, allocDate, openDate, weights, cap, sizeBias, targetOverride: (data.allocSettings && data.allocSettings.targetOverride) || false, ...next } });
+      const saveSettings = (next) => persist({ allocSettings: { target, allocDate, openDate, openDateOrig, weights, cap, sizeBias, targetOverride: (data.allocSettings && data.allocSettings.targetOverride) || false, ...next } });
+      // days the opening has slid vs the original plan: + = later (slip), − = earlier (pulled in), null = can't compute
+      const dayDiff = (a, b) => { if (!a || !b) return null; const x = new Date(a+'T00:00:00Z'), y = new Date(b+'T00:00:00Z'); if (isNaN(x) || isNaN(y)) return null; return Math.round((y - x) / 864e5); };
+      const openVar = dayDiff(openDateOrig, openDate);
       const saveOverrides = (next) => persist({ allocOverrides: { depthAlt, scaleOverride, forceSend, skuNotes, removeSkus, ...next } });
       const biasToShift = (b) => b==='small' ? -0.5 : b==='large' ? 0.5 : 0;
       const saveCurve = (nextOverrides) => persist({ curveOverrides: nextOverrides });
@@ -3714,6 +3718,9 @@
           'Net Units': it.net || 0,
           'Final Units': it.final || 0,
           Notes: skuNotes[it.s.sku] || '',
+          'Open Date (Current)': openDate || '',
+          'Original Open Date': openDateOrig || '',
+          'Open Variance (Days)': openVar === null ? '' : openVar,
         }));
         // Sheet 2 — category summary
         const catMap = {};
@@ -3725,7 +3732,7 @@
           'Target Units': eng.items.reduce((a,i)=>a+(i.ideal||0),0), 'Reserved Units': eng.reservedPool,
           'Net Units': eng.items.reduce((a,i)=>a+(i.net||0),0), 'Final Units': eng.totalFinal });
         const wb = XLSX.utils.book_new();
-        const wsD = XLSX.utils.json_to_sheet(detail); wsD['!cols'] = [{wch:10},{wch:12},{wch:14},{wch:16},{wch:24},{wch:16},{wch:12},{wch:16},{wch:9},{wch:13},{wch:12},{wch:10},{wch:11},{wch:30}];
+        const wsD = XLSX.utils.json_to_sheet(detail); wsD['!cols'] = [{wch:10},{wch:12},{wch:14},{wch:16},{wch:24},{wch:16},{wch:12},{wch:16},{wch:9},{wch:13},{wch:12},{wch:10},{wch:11},{wch:30},{wch:18},{wch:18},{wch:18}];
         XLSX.utils.book_append_sheet(wb, wsD, 'Allocation Detail');
         XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summary), 'Category Summary');
         const nm = (data.proFormaData?.newStoreName || 'NSO').replace(/[^a-zA-Z0-9 ]/g,'').replace(/\s+/g,'_');
@@ -3843,13 +3850,27 @@
           </div>
 
           {/* Controls */}
-          <div className="bg-white border border-gray-200 rounded-lg p-4 mb-4 grid grid-cols-2 md:grid-cols-4 gap-4 items-end">
+          <div className="bg-white border border-gray-200 rounded-lg p-4 mb-4 grid grid-cols-2 md:grid-cols-5 gap-4 items-end">
             <div><label className="block text-xs font-semibold text-gray-500 mb-1">Target Units{densityTarget > 0 && <button onClick={()=>{ setTarget(densityTarget); saveSettings({target:densityTarget, targetOverride:false}); }} className="ml-2 text-[10px] font-normal text-[#1C3554] underline">from density ({densityTarget.toLocaleString()})</button>}</label>
               <input type="number" value={target} onChange={e=>{const v=+e.target.value||0; setTarget(v); saveSettings({target:v, targetOverride:true});}} className="w-full border rounded px-2 py-1 text-sm" /></div>
             <div><label className="block text-xs font-semibold text-gray-500 mb-1">Alloc Date</label>
               <input type="date" value={allocDate} onChange={e=>{setAllocDate(e.target.value); saveSettings({allocDate:e.target.value});}} className="w-full border rounded px-2 py-1 text-sm" /></div>
-            <div><label className="block text-xs font-semibold text-gray-500 mb-1">Store Open Date</label>
-              <input type="date" value={openDate} onChange={e=>{setOpenDate(e.target.value); saveSettings({openDate:e.target.value});}} className="w-full border rounded px-2 py-1 text-sm" /></div>
+            <div><label className="block text-xs font-semibold text-gray-500 mb-1">Store Open Date <span className="font-normal text-gray-400">(current)</span></label>
+              <input type="date" value={openDate} onChange={e=>{ const v=e.target.value;
+                // first time the date is set or moved, lock the prior date (or this one) in as the original plan
+                const orig = openDateOrig || openDate || v;
+                setOpenDate(v); if(!openDateOrig && orig){ setOpenDateOrig(orig); }
+                saveSettings({openDate:v, openDateOrig:orig}); }} className="w-full border rounded px-2 py-1 text-sm" /></div>
+            <div><label className="block text-xs font-semibold text-gray-500 mb-1">Original Open Date
+                {openDate && openDateOrig !== openDate && <button onClick={()=>{ if(window.confirm('Reset the original plan date to the current open date? The variance will go back to 0.')){ setOpenDateOrig(openDate); saveSettings({openDateOrig:openDate}); } }} className="ml-2 text-[10px] font-normal text-[#1C3554] underline" title="Make the current open date the new baseline">reset to current</button>}
+                {openDate && !openDateOrig && <button onClick={()=>{ setOpenDateOrig(openDate); saveSettings({openDateOrig:openDate}); }} className="ml-2 text-[10px] font-normal text-[#1C3554] underline">lock current as original</button>}
+              </label>
+              <input type="date" value={openDateOrig} onChange={e=>{ setOpenDateOrig(e.target.value); saveSettings({openDateOrig:e.target.value}); }} className="w-full border rounded px-2 py-1 text-sm" />
+              {openVar !== null && (
+                <div className={'mt-1 inline-block rounded px-2 py-0.5 text-[11px] font-semibold '+(openVar===0?'bg-emerald-50 text-emerald-700':openVar>0?'bg-amber-50 text-amber-800':'bg-sky-50 text-sky-800')}>
+                  {openVar===0 ? 'On original plan' : openVar>0 ? ('+'+openVar+' day'+(openVar===1?'':'s')+' slip') : (Math.abs(openVar)+' day'+(openVar===-1?'':'s')+' earlier')}
+                </div>)}
+            </div>
             <div className="flex items-center gap-2">
               <button onClick={()=>{const n=!cap; setCap(n); saveSettings({cap:n});}} className={'relative inline-flex h-6 w-11 items-center rounded-full transition '+(cap?'bg-[#C9B99A]':'bg-gray-300')}>
                 <span className={'inline-block h-4 w-4 transform rounded-full bg-white transition '+(cap?'translate-x-6':'translate-x-1')}></span></button>
@@ -4124,7 +4145,7 @@
 
           <div className="flex justify-between border-t pt-4">
             <button onClick={()=>onPrev(4)} className="px-6 py-2 bg-gray-400 text-white rounded-md font-semibold hover:bg-gray-500">Previous</button>
-            <button onClick={()=>{ onDataChange({ ...data, allocSettings:{target,allocDate,openDate,weights,cap,sizeBias,targetOverride:(data.allocSettings&&data.allocSettings.targetOverride)||false}, allocOverrides:{depthAlt,scaleOverride,forceSend,skuNotes,removeSkus}, idealAllocation: eng.idealMap, allocationComplete:true }); onNext(6); }} className="px-6 py-2 bg-blue-600 text-white rounded-md font-semibold hover:bg-blue-700">Next: Depth Review</button>
+            <button onClick={()=>{ onDataChange({ ...data, allocSettings:{target,allocDate,openDate,openDateOrig,weights,cap,sizeBias,targetOverride:(data.allocSettings&&data.allocSettings.targetOverride)||false}, allocOverrides:{depthAlt,scaleOverride,forceSend,skuNotes,removeSkus}, idealAllocation: eng.idealMap, allocationComplete:true }); onNext(6); }} className="px-6 py-2 bg-blue-600 text-white rounded-md font-semibold hover:bg-blue-700">Next: Depth Review</button>
           </div>
           {renderPop()}
         </div>
