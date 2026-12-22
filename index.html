@@ -668,7 +668,8 @@
           const row = rawData[i];
           if (!Array.isArray(row)) continue;
           const rowStr = row.map(c => String(c || '').toLowerCase()).join('|');
-          if (rowStr.includes('year') && rowStr.includes('sku') && rowStr.includes('department')) {
+          // newer PST exports rename "Department" → "Division" (and add a Gender column); accept either
+          if (rowStr.includes('year') && rowStr.includes('sku') && (rowStr.includes('department') || rowStr.includes('division'))) {
             headerIdx = i;
             break;
           }
@@ -690,7 +691,9 @@
 
         const cYear = getCol('Year');
         const cSeason = getCol('Season Code');
-        const cDept = getCol('Department');
+        // department = the "Department" column, or "Division" in newer PSTs (exact match first so Gender etc. never get picked up)
+        const exactCol = (name) => { const k = Object.keys(colMap).find(k => k.toLowerCase() === name.toLowerCase()); return k ? colMap[k] : -1; };
+        const cDept = exactCol('Department') >= 0 ? exactCol('Department') : exactCol('Division') >= 0 ? exactCol('Division') : (getCol('Department') >= 0 ? getCol('Department') : getCol('Division'));
         const cSKU = getCol('SKU');
         const cCat = getCol('Category');
         const cSubcat = getCol('Subcategory');
@@ -2000,11 +2003,17 @@
       const handleFileUpload = (e) => {
         const file = e.target.files[0];
         if (!file) return;
+        e.target.value = '';   // let the same file name be chosen again later (browsers skip onChange otherwise)
 
         const reader = new FileReader();
         reader.onload = (event) => {
           try {
             const parsed = parsePST(new Uint8Array(event.target.result));
+            // never fail silently: a file that parses to nothing is almost always a changed header layout
+            if (!parsed || parsed.length === 0 || !parsed.some(r => r.sku)) {
+              alert('PST loaded but no SKU rows were found, so nothing was changed.\n\nThe tool looks for a header row containing Year, SKU and Department (or Division) in the first 10 rows of the "PST" sheet (or the first sheet). Check that the file has those columns, then try again.');
+              return;
+            }
 
             // Auto-select delivery months based on Opening Asst Qtr
             // Season → base months mapping (Faherty fiscal)
